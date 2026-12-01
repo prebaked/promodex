@@ -539,6 +539,12 @@ Yes. It is the recommended private-network option for self-hosting on iPhone. Ru
 **Is the transport layer safe for sensitive work?**
 It is much stronger than a plain text proxy: traffic can be protected in transit with TLS, application payloads are end-to-end encrypted after the secure handshake, and all Codex execution still happens on your Mac. The transport can still observe connection metadata and handshake control messages, so the tightest trust model is to run it yourself.
 
+## Promodex development
+
+Open a pull request from your work branch to `dev`, then from `dev` to `val` for validation. Once the candidate passes, open the promotion pull request from `val` to `main`. Use merge commits for promotions so the tested commits remain in the release history.
+
+GitHub Actions checks promotion sources, scans outgoing commits for secrets, and tests the bridge and relay. The release pull request also builds an unsigned iOS archive. A successful build on `main` publishes an unsigned IPA as an Actions artifact. Keep personal signing and device configuration in a local branch. Review outgoing commits and metadata before publishing from a pseudonymous account.
+
 ## License
 
 [Apache License 2.0](LICENSE)

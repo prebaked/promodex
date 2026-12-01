@@ -1,0 +1,58 @@
+name: Promotion
+
+on:
+  pull_request:
+    branches: [dev, val, main]
+
+permissions:
+  contents: read
+
+jobs:
+  promotion:
+    name: Promotion and secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check promotion source
+        env:
+          BASE_BRANCH: ${{ github.base_ref }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -eu
+          case "$BASE_BRANCH" in
+            dev)
+              case "$HEAD_BRANCH" in dev|val|main) exit 1 ;; esac
+              ;;
+            val) [[ "$HEAD_REPOSITORY" = "$BASE_REPOSITORY" && "$HEAD_BRANCH" = dev ]] ;;
+            main) [[ "$HEAD_REPOSITORY" = "$BASE_REPOSITORY" && "$HEAD_BRANCH" = val ]] ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Scan outgoing commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          range="$BASE_SHA..$HEAD_SHA"
+          changed_paths=$(git log --format= --name-only "$range")
+          if grep -Eiq '(^|/)([^/]*\.(p12|p8|mobileprovision)|[^/]*\.xcuserstate|xcuserdata(/|$)|\.env(\.[^/]+)?$)' <<< "$changed_paths"; then
+            echo "::error::Outgoing history includes a local configuration or signing file."
+            exit 1
+          fi
+          patch=$(git log --format= -p "$range")
+          if grep -Eq '^\+.*(DEVELOPMENT_TEAM = [A-Z0-9]{10}|local\.xd\.|/Users/[^ /]+/)' <<< "$patch"; then
+            echo "::error::Outgoing history contains a local path or signing identifier."
+            exit 1
+          fi
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          "$(go env GOPATH)/bin/gitleaks" git --redact=100 --log-opts="$range" .

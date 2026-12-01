@@ -1,6 +1,8 @@
 name: Build Unsigned IPA
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches:
       - main
@@ -16,7 +18,7 @@ permissions:
 jobs:
   build-unsigned-ipa:
     name: Build unsigned release IPA
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 45
 
     defaults:
@@ -26,6 +28,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Show Xcode version
         run: xcodebuild -version
@@ -36,7 +40,7 @@ jobs:
 
           output_dir="$GITHUB_WORKSPACE/build/unsigned-ipa"
           archive_path="$output_dir/CodexMobile.xcarchive"
-          ipa_path="$output_dir/remodex-unsigned-release.ipa"
+          ipa_path="$output_dir/promodex-unsigned-release.ipa"
           build_log_path="$output_dir/xcodebuild.log"
 
           rm -rf "$output_dir"
@@ -72,8 +76,9 @@ jobs:
           echo "Unsigned IPA created at $ipa_path"
 
       - name: Upload unsigned IPA artifact
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
-          name: remodex-unsigned-ipa
-          path: build/unsigned-ipa/remodex-unsigned-release.ipa
+          name: promodex-unsigned-ipa
+          path: build/unsigned-ipa/promodex-unsigned-release.ipa
           if-no-files-found: error

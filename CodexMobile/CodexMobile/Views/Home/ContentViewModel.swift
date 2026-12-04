@@ -11,6 +11,7 @@ import Observation
 @MainActor
 @Observable
 final class ContentViewModel {
+    @ObservationIgnored private var isCheckingHostPriority = false
     private var hasAttemptedInitialAutoConnect = false
     private var lastSidebarOpenSyncAt: Date = .distantPast
     private let autoReconnectBackoffNanoseconds: [UInt64] = [1_000_000_000, 3_000_000_000]
@@ -205,6 +206,11 @@ final class ContentViewModel {
         maxAttempts: Int
     ) async {
         guard codex.shouldAutoReconnectOnForeground, !isRunningAutoReconnect else {
+            return
+        }
+
+        if !codex.trustedMacRegistry.automaticHostIDs.isEmpty {
+            await offerAutomaticHostConnection(codex: codex)
             return
         }
 
@@ -756,10 +762,44 @@ extension ContentViewModel {
         return currentDeviceId != targetDeviceId
     }
 
-    func switchToTrustedMac(deviceId: String, codex: CodexService) async throws {
+    func offerAutomaticHostConnection(codex: CodexService) async {
+        guard !isCheckingHostPriority, !isSwitchingMac, !isRunningAutoReconnect,
+              !isRunningManualReconnect, !codex.isConnecting, !codex.hasAnyRunningTurn else { return }
+        isCheckingHostPriority = true
+        defer { isCheckingHostPriority = false }
+
+        for deviceId in codex.trustedMacRegistry.automaticHostIDs {
+            guard !Task.isCancelled, !isSwitchingMac, !codex.hasAnyRunningTurn else { return }
+            if codex.isConnected && deviceId == codex.normalizedCurrentTrustedMacDeviceId { return }
+            guard let relayURL = codex.trustedMacRecord(for: deviceId)?
+                .relayURL?.trimmingCharacters(in: .whitespacesAndNewlines), !relayURL.isEmpty else { continue }
+            do {
+                let session = try await codex.probeTrustedHostSession(deviceId: deviceId)
+                guard !Task.isCancelled, !isSwitchingMac, !isRunningManualReconnect,
+                      !codex.isConnecting, !codex.hasAnyRunningTurn,
+                      codex.trustedMacRegistry.automaticHostIDs.contains(deviceId) else { return }
+                try await switchToTrustedMac(
+                    deviceId: deviceId, codex: codex, automaticSession: (session, relayURL)
+                )
+                if codex.isConnected { return }
+            } catch is CancellationError {
+                return
+            } catch {
+                continue
+            }
+        }
+    }
+
+    func switchToTrustedMac(
+        deviceId: String,
+        codex: CodexService,
+        automaticSession: (CodexTrustedSessionResolveResponse, String)? = nil
+    ) async throws {
+        let automatic = automaticSession != nil
         let normalizedTargetMacDeviceId = try normalizedRequiredMacDeviceId(deviceId)
         logMacSwitchState("start", targetMacDeviceId: normalizedTargetMacDeviceId, codex: codex)
-        guard normalizedTargetMacDeviceId != codex.normalizedCurrentTrustedMacDeviceId else {
+        guard normalizedTargetMacDeviceId != codex.normalizedCurrentTrustedMacDeviceId
+                || (automatic && !codex.isConnected) else {
             logMacSwitchState("ignored-already-current", targetMacDeviceId: normalizedTargetMacDeviceId, codex: codex)
             return
         }
@@ -781,14 +821,18 @@ extension ContentViewModel {
         var effectiveTargetMacDeviceId = normalizedTargetMacDeviceId
         let previousCurrentTrustedMacDeviceId = codex.normalizedCurrentTrustedMacDeviceId
         let previousErrorMessage = codex.lastErrorMessage
-        codex.lastErrorMessage = nil
+        if !automatic { codex.lastErrorMessage = nil }
+        var didPrepareTarget = false
 
         do {
             // Resolve the selected Mac before touching the live socket so an offline/stale record cannot drop the current connection.
-            guard let fullURL = await preferredReconnectURL(
-                codex: codex,
-                targetMacDeviceId: normalizedTargetMacDeviceId
-            ) else {
+            let reconnectURL: String?
+            if let (resolved, relayURL) = automaticSession {
+                reconnectURL = "\(relayURL)/\(resolved.sessionId)"
+            } else {
+                reconnectURL = await preferredReconnectURL(codex: codex, targetMacDeviceId: normalizedTargetMacDeviceId)
+            }
+            guard let fullURL = reconnectURL else {
                 let switchFailureMessage = macSwitchNotice
                     ?? codex.lastErrorMessage
                     ?? "Could not reconnect to the selected device."
@@ -800,15 +844,18 @@ extension ContentViewModel {
                 logMacSwitchState("missing-reconnect-url-keeping-current", targetMacDeviceId: normalizedTargetMacDeviceId, codex: codex)
                 throw CodexServiceError.invalidInput("Could not reconnect to the selected device.")
             }
-            if let resolvedMacDeviceId = codex.normalizedRelayMacDeviceId,
+            if !automatic, let resolvedMacDeviceId = codex.normalizedRelayMacDeviceId,
                resolvedMacDeviceId != effectiveTargetMacDeviceId {
                 effectiveTargetMacDeviceId = resolvedMacDeviceId
                 switchingMacDeviceId = resolvedMacDeviceId
                 logMacSwitchState("retargeted-live-record", targetMacDeviceId: resolvedMacDeviceId, codex: codex)
             }
 
-            try await interruptRunningTurnsBeforeMacSwitchIfNeeded(codex: codex)
-            await stopAutoReconnectForManualRetry(codex: codex)
+            if !automatic {
+                try await interruptRunningTurnsBeforeMacSwitchIfNeeded(codex: codex)
+                await stopAutoReconnectForManualRetry(codex: codex)
+            }
+            didPrepareTarget = true
 
             codex.saveLocalState(for: previousCurrentTrustedMacDeviceId)
             beginMacSwitchContext(effectiveTargetMacDeviceId, codex: codex)
@@ -819,6 +866,9 @@ extension ContentViewModel {
             }
             codex.setCurrentTrustedMacDeviceId(effectiveTargetMacDeviceId)
             await codex.disconnect(preserveReconnectIntent: false)
+            if let (resolved, relayURL) = automaticSession {
+                codex.applyResolvedTrustedSession(resolved, relayURL: relayURL)
+            }
             prepareMacSwitchState(for: effectiveTargetMacDeviceId, codex: codex, loadCachedMessages: false)
             logMacSwitchState("prepared-target-state", targetMacDeviceId: effectiveTargetMacDeviceId, codex: codex)
 
@@ -835,7 +885,7 @@ extension ContentViewModel {
             logMacSwitchState("connect-start", targetMacDeviceId: effectiveTargetMacDeviceId, codex: codex)
             try await connectWithAutoRecovery(
                 codex: codex,
-                performAutoRetry: true,
+                performAutoRetry: !automatic,
                 continueWhile: { !self.isCancellingMacSwitch },
                 serverURLProvider: { fullURL }
             )
@@ -844,6 +894,7 @@ extension ContentViewModel {
             endMacSwitchContext(codex: codex, persistThreadSnapshot: true)
             logMacSwitchState("success", targetMacDeviceId: effectiveTargetMacDeviceId, codex: codex)
         } catch is CancellationError {
+            if automatic && !didPrepareTarget { throw CancellationError() }
             logMacSwitchState("cancelled", targetMacDeviceId: effectiveTargetMacDeviceId, codex: codex)
             await finalizeCancelledMacSwitch(
                 previousCurrentTrustedMacDeviceId: previousCurrentTrustedMacDeviceId,
@@ -851,6 +902,7 @@ extension ContentViewModel {
             )
             throw CancellationError()
         } catch {
+            if automatic && !didPrepareTarget { throw error }
             if isCancellingMacSwitch {
                 logMacSwitchState("cancel-requested", targetMacDeviceId: effectiveTargetMacDeviceId, codex: codex)
                 await finalizeCancelledMacSwitch(

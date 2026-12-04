@@ -23,6 +23,35 @@ final class ContentViewModelReconnectTests: XCTestCase {
         super.tearDown()
     }
 
+    func testFailoverOrderKeepsOnlyUniquePairedHosts() throws {
+        let primary = CodexTrustedMacRecord(
+            macDeviceId: "primary", macIdentityPublicKey: "primary-key", lastPairedAt: .distantPast
+        )
+        let backup = CodexTrustedMacRecord(
+            macDeviceId: "backup", macIdentityPublicKey: "backup-key", lastPairedAt: .distantPast
+        )
+        var registry = CodexTrustedMacRegistry(records: ["primary": primary, "backup": backup])
+        XCTAssertTrue(registry.automaticHostIDs.isEmpty)
+        registry.failoverOrder = ["primary", "unknown", "backup", "primary"]
+        XCTAssertEqual(registry.automaticHostIDs, ["primary", "backup"])
+
+        registry.manualHostId = "backup"
+        let data = try JSONEncoder().encode(registry)
+        registry = try JSONDecoder().decode(CodexTrustedMacRegistry.self, from: data)
+        XCTAssertTrue(registry.automaticHostIDs.isEmpty)
+        XCTAssertEqual(registry.rankedHostIDs, ["primary", "backup"])
+
+        registry.records.removeValue(forKey: "backup")
+        XCTAssertEqual(registry.automaticHostIDs, ["primary"])
+    }
+
+    func testLegacyHostRegistryDecodesWithFailoverOff() throws {
+        let data = Data(#"{"records":{}}"#.utf8)
+        let registry = try JSONDecoder().decode(CodexTrustedMacRegistry.self, from: data)
+        XCTAssertTrue(registry.automaticHostIDs.isEmpty)
+        XCTAssertNil(registry.manualHostId)
+    }
+
     func testTrustedResolveURLCandidatesTryProxyRelativeThenRootRoute() {
         let candidates = CodexTrustedSessionResolveURLBuilder.candidates(
             from: "wss://relay.example.com/remodex/relay?stale=1#old"

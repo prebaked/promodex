@@ -218,6 +218,19 @@ struct ContentView: View {
             .onChange(of: horizontalSizeClass) { _, _ in
                 routePendingQuickActionIfNeeded()
             }
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                while !Task.isCancelled {
+                    if hasSeenOnboarding, !isShowingManualScanner, !isShowingManualPairingEntry {
+                        await viewModel.offerAutomaticHostConnection(codex: codex)
+                    }
+                    do {
+                        try await Task.sleep(for: .seconds(15))
+                    } catch {
+                        return
+                    }
+                }
+            }
             .onChange(of: codex.shouldAutoReconnectOnForeground) { _, shouldReconnect in
                 guard shouldReconnect else {
                     return
@@ -2142,6 +2155,10 @@ struct ContentView: View {
         prepareForMacContextTransition()
         macSwitchTask = Task {
             do {
+                codex.configureHostFailover(
+                    order: codex.trustedMacRegistry.rankedHostIDs,
+                    manualHostId: deviceId
+                )
                 try await viewModel.switchToTrustedMac(deviceId: deviceId, codex: codex)
                 await MainActor.run {
                     navigationPath.removeAll()

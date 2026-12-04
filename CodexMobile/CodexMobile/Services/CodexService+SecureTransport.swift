@@ -344,6 +344,16 @@ extension CodexService {
         }
     }
 
+    func probeTrustedHostSession(deviceId: String) async throws -> CodexTrustedSessionResolveResponse {
+        try await resolveTrustedMacSessionImpl(deviceId: deviceId, probeOnly: true)
+    }
+
+    func configureHostFailover(order: [String], manualHostId: String? = nil) {
+        trustedMacRegistry.failoverOrder = order
+        trustedMacRegistry.manualHostId = manualHostId
+        SecureStore.writeCodable(trustedMacRegistry, for: CodexSecureKeys.trustedMacRegistry)
+    }
+
     // Used by: ContentViewModel trusted reconnect path.
     func resolveTrustedMacSession(deviceId: String? = nil) async throws -> CodexTrustedSessionResolveResponse {
         let resolver = trustedSessionResolverOverride ?? { [weak self] in
@@ -1053,8 +1063,12 @@ private extension CodexService {
     }
 
     // Resolves the live relay session for the preferred trusted Mac before we reconnect the socket.
-    func resolveTrustedMacSessionImpl(deviceId: String? = nil) async throws -> CodexTrustedSessionResolveResponse {
-        guard let trustedMac = trustedMacRecord(for: deviceId) ?? currentTrustedMacRecord else {
+    func resolveTrustedMacSessionImpl(
+        deviceId: String? = nil,
+        probeOnly: Bool = false
+    ) async throws -> CodexTrustedSessionResolveResponse {
+        let trustedMac = deviceId == nil ? currentTrustedMacRecord : trustedMacRecord(for: deviceId)
+        guard let trustedMac else {
             throw CodexTrustedSessionResolveError.noTrustedMac
         }
         guard let relayURL = trustedMac.relayURL?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1073,7 +1087,8 @@ private extension CodexService {
                     makeTrustedSessionResolveRequestBody(for: trustedMac),
                     trustedMac: trustedMac,
                     resolveURL: resolveURL,
-                    relayURL: relayURL
+                    relayURL: relayURL,
+                    probeOnly: probeOnly
                 )
             } catch let error as CodexTrustedSessionResolveError {
                 guard shouldTryNextTrustedResolveCandidate(after: error),
@@ -1128,11 +1143,12 @@ private extension CodexService {
         _ requestBody: CodexTrustedSessionResolveRequest,
         trustedMac: CodexTrustedMacRecord,
         resolveURL: URL,
-        relayURL: String
+        relayURL: String,
+        probeOnly: Bool
     ) async throws -> CodexTrustedSessionResolveResponse {
         var request = URLRequest(url: resolveURL)
         request.httpMethod = "POST"
-        request.timeoutInterval = 8
+        request.timeoutInterval = probeOnly ? 3 : 8
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(requestBody)
 
@@ -1164,17 +1180,17 @@ private extension CodexService {
                 throw CodexTrustedSessionResolveError.invalidResponse("The trusted device relay returned malformed session data.")
             }
             try validateResolvedTrustedSession(resolved, for: trustedMac)
-            applyResolvedTrustedSession(resolved, relayURL: relayURL)
+            if !probeOnly { applyResolvedTrustedSession(resolved, relayURL: relayURL) }
             return resolved
         }
 
         let errorResponse = try? JSONDecoder().decode(CodexRelayErrorResponse.self, from: data)
         switch errorResponse?.code {
         case "session_unavailable":
-            secureConnectionState = .liveSessionUnresolved
+            if !probeOnly { secureConnectionState = .liveSessionUnresolved }
             throw CodexTrustedSessionResolveError.macOffline("Your trusted device is offline right now.")
         case "phone_not_trusted", "invalid_signature":
-            secureConnectionState = .rePairRequired
+            if !probeOnly { secureConnectionState = .rePairRequired }
             throw CodexTrustedSessionResolveError.rePairRequired(
                 "This iPhone is no longer trusted by the paired device. Scan a new QR code to reconnect."
             )

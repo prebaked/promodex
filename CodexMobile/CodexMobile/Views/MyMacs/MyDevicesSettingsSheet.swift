@@ -76,6 +76,45 @@ struct MyDevicesSettingsSheet: View {
                     sectionHeader("Devices")
                 }
 
+                if devices.count > 1 {
+                    Section("Automatic failover") {
+                        Toggle("Use host priority", isOn: Binding(
+                            get: { !codex.trustedMacRegistry.automaticHostIDs.isEmpty },
+                            set: { enabled in
+                                let order = codex.trustedMacRegistry.rankedHostIDs
+                                codex.configureHostFailover(
+                                    order: order.isEmpty ? devices.map(\.id) : order,
+                                    manualHostId: enabled ? nil : (currentDevice?.id ?? order.first ?? devices.first?.id)
+                                )
+                            }
+                        ))
+                        ForEach(Array(codex.trustedMacRegistry.rankedHostIDs.enumerated()), id: \.element) { rank, id in
+                            if let device = devices.first(where: { $0.id == id }) {
+                                Button {
+                                    var order = codex.trustedMacRegistry.rankedHostIDs
+                                    order.swapAt(rank, rank - 1)
+                                    codex.configureHostFailover(
+                                        order: order,
+                                        manualHostId: codex.trustedMacRegistry.manualHostId
+                                    )
+                                } label: {
+                                    Label("\(rank + 1). \(device.compactDisplayName)", systemImage: "arrow.up")
+                                }
+                                .disabled(rank == 0)
+                            }
+                        }
+                        ForEach(devices.filter { !codex.trustedMacRegistry.rankedHostIDs.contains($0.id) }) { device in
+                            Button("Add \(device.compactDisplayName) to priority") {
+                                codex.configureHostFailover(
+                                    order: codex.trustedMacRegistry.rankedHostIDs + [device.id],
+                                    manualHostId: codex.trustedMacRegistry.manualHostId
+                                )
+                            }
+                        }
+                    }
+                    .disabled(isSwitchingMac)
+                }
+
                 Section {
                     addConnectionRow
                     Button("Pair with Code", systemImage: "keyboard", action: handlePairWithCode)

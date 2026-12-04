@@ -60,6 +60,18 @@ struct CodexTrustedMacRecord: Codable, Sendable {
 
 struct CodexTrustedMacRegistry: Codable, Sendable {
     var records: [String: CodexTrustedMacRecord]
+    var failoverOrder: [String]? = nil
+    var manualHostId: String? = nil
+
+    var rankedHostIDs: [String] {
+        var seen = Set<String>()
+        return (failoverOrder ?? []).filter { records[$0] != nil && seen.insert($0).inserted }
+    }
+
+    var automaticHostIDs: [String] {
+        if let manualHostId, records[manualHostId] != nil { return [] }
+        return rankedHostIDs
+    }
 
     static let empty = CodexTrustedMacRegistry(records: [:])
 }
